@@ -8,25 +8,14 @@ import {
   EyeOff,
   Lock,
   Mail,
-  User,
-  Shield,
-  Factory,
   Loader2,
   AlertCircle,
   CheckCircle2,
   ArrowRight,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { PlantSlug } from "@/types/mds";
 
-const PLANT_OPTIONS: Array<{ value: PlantSlug; label: string }> = [
-  { value: "plant-1", label: "PLANT 1" },
-  { value: "plant-2", label: "PLANT 2" },
-  { value: "plant-3", label: "PLANT 3" },
-  { value: "plant-5", label: "PLANT 5" },
-];
-
-function AuthForm() {
+function SignInForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const supabase = useMemo(() => createClient(), []);
@@ -37,23 +26,14 @@ function AuthForm() {
       ? "Akun Anda berstatus nonaktif. Silakan hubungi Administrator MDS."
       : null;
 
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [plantSlug, setPlantSlug] = useState<PlantSlug>("plant-3");
   const [showPassword, setShowPassword] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-
-  const switchMode = (nextMode: "login" | "register") => {
-    setMode(nextMode);
-    setErrorMessage(null);
-    setInfoMessage(null);
-  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,62 +84,11 @@ function AuthForm() {
         return;
       }
 
+      // Setelah Sign In -> masuk ke Landing Page (/)
       router.replace("/");
       router.refresh();
     } catch {
       setErrorMessage("Gagal terhubung ke server. Periksa koneksi internet Anda.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    setInfoMessage(null);
-
-    const cleanEmail = email.trim();
-    const cleanName = fullName.trim();
-
-    if (!cleanName || !cleanEmail || !password) {
-      setErrorMessage("Nama lengkap, email, dan password wajib diisi.");
-      return;
-    }
-
-    if (password.length < 6) {
-      setErrorMessage("Password minimal 6 karakter.");
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const { data, error } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password,
-        options: {
-          data: {
-            full_name: cleanName,
-            role: "user",
-            plant_slug: plantSlug,
-          },
-        },
-      });
-
-      if (error) {
-        setErrorMessage(error.message);
-        return;
-      }
-
-      if (data.session) {
-        router.replace("/");
-        router.refresh();
-        return;
-      }
-
-      setInfoMessage("Akun User berhasil dibuat! Silakan Sign In.");
-      setMode("login");
-    } catch {
-      setErrorMessage("Terjadi kesalahan saat mendaftarkan akun.");
     } finally {
       setIsLoading(false);
     }
@@ -190,9 +119,6 @@ function AuthForm() {
     }
   };
 
-  const selectedPlantLabel =
-    PLANT_OPTIONS.find((p) => p.value === plantSlug)?.label ?? "PLANT 3";
-
   return (
     <div className="flex min-h-screen flex-col justify-center bg-[#15283F] px-4 py-10 sm:px-6">
       <div className="mx-auto w-full max-w-md">
@@ -209,29 +135,11 @@ function AuthForm() {
         </div>
 
         <div className="rounded-2xl border border-slate-200/10 bg-white p-6 shadow-xl sm:p-8">
-          <div className="mb-6 grid grid-cols-2 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => switchMode("login")}
-              className={`rounded-lg py-2 text-xs font-semibold transition-all ${
-                mode === "login"
-                  ? "bg-white text-[#15283F] shadow-xs"
-                  : "text-[#64748B] hover:text-[#0F172A]"
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode("register")}
-              className={`rounded-lg py-2 text-xs font-semibold transition-all ${
-                mode === "register"
-                  ? "bg-white text-[#15283F] shadow-xs"
-                  : "text-[#64748B] hover:text-[#0F172A]"
-              }`}
-            >
-              Register User
-            </button>
+          <div className="mb-6">
+            <h2 className="text-lg font-bold text-[#15283F]">Sign In</h2>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Masuk menggunakan akun yang telah didaftarkan oleh Administrator.
+            </p>
           </div>
 
           {errorMessage && (
@@ -248,32 +156,7 @@ function AuthForm() {
             </div>
           )}
 
-          <form
-            onSubmit={mode === "login" ? handleLogin : handleRegister}
-            className="space-y-4"
-          >
-            {mode === "register" && (
-              <div>
-                <label
-                  htmlFor="fullName"
-                  className="mb-1.5 block text-xs font-medium text-[#0F172A]"
-                >
-                  Nama Lengkap
-                </label>
-                <div className="relative">
-                  <User className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
-                  <input
-                    id="fullName"
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Contoh: User Plant 3"
-                    className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pr-3.5 pl-10 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20 focus:outline-none"
-                  />
-                </div>
-              </div>
-            )}
-
+          <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label
                 htmlFor="email"
@@ -303,30 +186,24 @@ function AuthForm() {
                 >
                   Password
                 </label>
-                {mode === "login" && (
-                  <button
-                    type="button"
-                    onClick={handleResetPassword}
-                    disabled={isResetting}
-                    className="text-xs font-medium text-[#2563EB] hover:underline disabled:opacity-50"
-                  >
-                    {isResetting ? "Mengirim..." : "Lupa password?"}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleResetPassword}
+                  disabled={isResetting}
+                  className="text-xs font-medium text-[#2563EB] hover:underline disabled:opacity-50"
+                >
+                  {isResetting ? "Mengirim..." : "Lupa password?"}
+                </button>
               </div>
               <div className="relative">
                 <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
                 <input
                   id="password"
                   type={showPassword ? "text" : "password"}
-                  autoComplete={
-                    mode === "login" ? "current-password" : "new-password"
-                  }
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    mode === "login" ? "Masukkan password" : "Minimal 6 karakter"
-                  }
+                  placeholder="Masukkan password"
                   className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pr-11 pl-10 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20 focus:outline-none"
                 />
                 <button
@@ -344,71 +221,6 @@ function AuthForm() {
               </div>
             </div>
 
-            {mode === "register" && (
-              <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {/* Role dikunci ke User */}
-                  <div>
-                    <label
-                      htmlFor="roleLocked"
-                      className="mb-1.5 block text-xs font-medium text-[#0F172A]"
-                    >
-                      Role Akses
-                    </label>
-                    <div className="relative">
-                      <Shield className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
-                      <input
-                        id="roleLocked"
-                        type="text"
-                        value="User"
-                        readOnly
-                        disabled
-                        className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 py-2.5 pr-3 pl-9 text-sm font-medium text-[#64748B]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Pilihan Plant */}
-                  <div>
-                    <label
-                      htmlFor="plant"
-                      className="mb-1.5 block text-xs font-medium text-[#0F172A]"
-                    >
-                      Plant
-                    </label>
-                    <div className="relative">
-                      <Factory className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
-                      <select
-                        id="plant"
-                        value={plantSlug}
-                        onChange={(e) =>
-                          setPlantSlug(e.target.value as PlantSlug)
-                        }
-                        className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pr-3 pl-9 text-sm text-[#0F172A] focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/20 focus:outline-none"
-                      >
-                        {PLANT_OPTIONS.map((p) => (
-                          <option key={p.value} value={p.value}>
-                            {p.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs text-[#15283F]">
-                  <p className="font-semibold">
-                    Hak akses User ({selectedPlantLabel}):
-                  </p>
-                  <p className="mt-0.5 text-[#64748B]">
-                    Hanya dapat mengakses seluruh modul dashboard pada{" "}
-                    <strong>{selectedPlantLabel}</strong> dan tidak dapat membuka
-                    Plant lainnya.
-                  </p>
-                </div>
-              </>
-            )}
-
             <button
               type="submit"
               disabled={isLoading}
@@ -421,7 +233,7 @@ function AuthForm() {
                 </>
               ) : (
                 <>
-                  {mode === "login" ? "Sign In" : "Buat Akun User & Masuk"}
+                  Sign In
                   <ArrowRight className="h-4 w-4" />
                 </>
               )}
@@ -436,7 +248,7 @@ function AuthForm() {
 export default function LoginPage() {
   return (
     <Suspense fallback={null}>
-      <AuthForm />
+      <SignInForm />
     </Suspense>
   );
 }

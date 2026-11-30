@@ -11,8 +11,9 @@ import {
   ShieldCheck,
   Smartphone,
   CheckCircle2,
-  Lock,
+  LogOut,
 } from "lucide-react";
+import { useAuth } from "@/components/AuthProvider";
 
 interface SlideItem {
   id: string;
@@ -74,6 +75,7 @@ const SLIDES: SlideItem[] = [
 ];
 
 export function LandingPage() {
+  const { profile, signOut } = useAuth();
   const [activeSlide, setActiveSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   // Tahun diisi di client setelah mount agar tidak memicu error prerender
@@ -134,13 +136,30 @@ export function LandingPage() {
             >
               Keamanan
             </button>
+
+            {profile && (
+              <span className="hidden rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-medium text-[#2563EB] capitalize md:inline-flex">
+                {profile.fullName} · {profile.plantName}
+              </span>
+            )}
+
             <Link
-              href="/login"
+              href="/dashboard"
               className="inline-flex items-center gap-2 rounded-lg bg-[#15283F] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2563EB]"
             >
-              <Lock className="h-3.5 w-3.5" />
-              Portal Login
+              Masuk Portal
+              <ArrowRight className="h-3.5 w-3.5" />
             </Link>
+
+            <button
+              type="button"
+              onClick={signOut}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-[#64748B] transition-colors hover:bg-slate-100 hover:text-[#DC2626]"
+              title="Sign Out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
           </div>
         </div>
       </header>
@@ -178,14 +197,16 @@ export function LandingPage() {
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <Link
-                href="/login"
+                href="/dashboard"
                 className="inline-flex items-center gap-2 rounded-xl bg-[#2563EB] px-6 py-3.5 text-sm font-semibold text-white shadow-md shadow-blue-600/20 transition-all hover:bg-[#1D4ED8] active:scale-[0.99]"
               >
                 Masuk ke Portal
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <span className="text-xs text-[#64748B]">
-                Gunakan akun perusahaan yang terdaftar
+                {profile
+                  ? `Login sebagai ${profile.fullName} (${profile.plantName})`
+                  : "Akses modul sesuai penugasan Plant Anda"}
               </span>
             </div>
           </div>

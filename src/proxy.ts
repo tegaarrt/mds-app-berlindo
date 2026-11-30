@@ -1,7 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-// Next.js 16: konvensi `middleware.ts` diganti menjadi `proxy.ts`.
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
 
@@ -31,17 +30,17 @@ export async function proxy(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   const pathname = request.nextUrl.pathname;
-  const isPublicPage = pathname === "/" || pathname.startsWith("/login");
+  const isLoginPage = pathname.startsWith("/login");
 
-  // Belum login & mencoba masuk halaman internal -> arahkan ke /login
-  if (!user && !isPublicPage) {
+  // Belum login & buka halaman apa pun selain /login -> paksa ke /login
+  if (!user && !isLoginPage) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
   }
 
-  // Sudah login & membuka /login -> arahkan langsung ke Home Dashboard
-  if (user && pathname.startsWith("/login")) {
+  // Sudah login & buka /login -> arahkan ke Landing Page (/)
+  if (user && isLoginPage) {
     const url = request.nextUrl.clone();
     url.pathname = "/";
     return NextResponse.redirect(url);
