@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -18,6 +18,7 @@ import {
   Coins,
   Users,
   Hash,
+  Download,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -94,7 +95,7 @@ interface KpiWorkspaceProps {
 }
 
 /* ============================================================================
- * [2] FUNGSI BANTU FORMAT ANGKA (M = Juta, k = Ribu, Persen, Total, Rata-rata)
+ * [2] FUNGSI BANTU FORMAT ANGKA & MIGRASI DATA LOCALSTORAGE LAMA
  * ============================================================================ */
 function compactAxis(val: number): string {
   const abs = Math.abs(val);
@@ -124,6 +125,283 @@ function avgNonZero(arr: number[]): number {
   const valid = arr.filter((v) => Number.isFinite(v) && v > 0);
   if (valid.length === 0) return 0;
   return valid.reduce((a, b) => a + b, 0) / valid.length;
+}
+
+function normalizeLoadedKpi(raw: unknown): KpiInputData {
+  const empty = createEmptyKpiData();
+  if (!raw || typeof raw !== "object") return empty;
+  const obj = raw as Record<string, unknown>;
+  const merged: KpiInputData = { ...empty };
+
+  (Object.keys(empty) as Array<keyof KpiInputData>).forEach((key) => {
+    if (Array.isArray(obj[key]) && obj[key].length === 12) {
+      merged[key] = obj[key] as MonthlyValues;
+    }
+  });
+
+  // Migrasi otomatis data lama (dulu menyimpan totalLengthMm, sekarang lengthProsesWeldMm)
+  if (
+    !Array.isArray(obj.lengthProsesWeldMm) &&
+    Array.isArray(obj.totalLengthMm) &&
+    obj.totalLengthMm.length === 12
+  ) {
+    const oldTotal = obj.totalLengthMm as number[];
+    merged.lengthProsesWeldMm = oldTotal.map((tot, i) =>
+      Math.max(0, (Number(tot) || 0) - (merged.lengthLongpipeMm[i] || 0))
+    ) as MonthlyValues;
+  }
+
+  return merged;
+}
+
+/* ============================================================================
+ * [2B] FUNGSI BANTU UNDUH GRAFIK SEBAGAI GAMBAR PNG (TANPA LIBRARY TAMBAHAN)
+ * ============================================================================ */
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function slugifyFileName(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+async function downloadChartAsPng(options: {
+  container: HTMLElement;
+  title: string;
+  subtitle?: string;
+  badgeLabel?: string;
+  badgeValue?: string;
+  badgeTone: "blue" | "rose" | "amber" | "emerald" | "slate";
+}) {
+  const { container, title, subtitle, badgeLabel, badgeValue, badgeTone } =
+    options;
+
+  const svgEl = container.querySelector(
+    "svg.recharts-surface"
+  ) as SVGSVGElement | null;
+  if (!svgEl) return;
+
+  const rect = svgEl.getBoundingClientRect();
+  const svgW = Math.max(1, Math.round(rect.width));
+  const svgH = Math.max(1, Math.round(rect.height));
+
+  // Clone SVG agar siap dirender ke Canvas
+  const clonedSvg = svgEl.cloneNode(true) as SVGSVGElement;
+  clonedSvg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clonedSvg.setAttribute("width", String(svgW));
+  clonedSvg.setAttribute("height", String(svgH));
+  if (!clonedSvg.getAttribute("viewBox")) {
+    clonedSvg.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
+  }
+
+  // Salin pergeseran CSS pada garis (khusus grafik gabungan Delivery yang digeser -16px)
+  const origCurves = svgEl.querySelectorAll(".recharts-line-curve");
+  const clonedCurves = clonedSvg.querySelectorAll(".recharts-line-curve");
+  origCurves.forEach((orig, idx) => {
+    const cloned = clonedCurves[idx];
+    if (!cloned) return;
+    const tf = window.getComputedStyle(orig).transform;
+    if (tf && tf !== "none") {
+      const m = tf.match(/matrix\(([^)]+)\)/);
+      if (m) {
+        const parts = m[1].split(",").map((v) => parseFloat(v.trim()));
+        if (parts.length === 6 && (parts[4] !== 0 || parts[5] !== 0)) {
+          cloned.setAttribute("transform", `translate(${parts[4]}, ${parts[5]})`);
+        }
+      }
+    }
+  });
+
+  // Pastikan font teks di dalam SVG terbaca rapi saat diexport
+  clonedSvg.querySelectorAll("text").forEach((t) => {
+    if (!t.getAttribute("font-family")) {
+      t.setAttribute(
+        "font-family",
+        "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+      );
+    }
+  });
+
+  // Ambil daftar legend dari DOM Recharts
+  const legendItems: Array<{ label: string; color: string }> = [];
+  container.querySelectorAll(".recharts-legend-item").forEach((item) => {
+    const label = item.textContent?.trim() ?? "";
+    if (!label) return;
+    const iconShape = item.querySelector("svg path, svg circle, svg rect");
+    const textSpan = item.querySelector(".recharts-legend-item-text");
+    const color =
+      iconShape?.getAttribute("fill") ||
+      iconShape?.getAttribute("stroke") ||
+      (textSpan ? window.getComputedStyle(textSpan).color : "#0F172A") ||
+      "#0F172A";
+    legendItems.push({ label, color });
+  });
+
+  // Serialize SVG -> Image
+  const svgString = new XMLSerializer().serializeToString(clonedSvg);
+  const svgBlob = new Blob([svgString], {
+    type: "image/svg+xml;charset=utf-8",
+  });
+  const svgUrl = URL.createObjectURL(svgBlob);
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = svgUrl;
+    });
+
+    const scale = 2; // HD 2x agar tajam untuk presentasi / PPT
+    const padX = 24;
+    const padTop = 22;
+    const padBottom = 18;
+    const headerH = subtitle ? 48 : 30;
+    const legendH = legendItems.length > 0 ? 32 : 0;
+
+    const canvasW = Math.max(svgW, 460) + padX * 2;
+    const canvasH = padTop + headerH + svgH + legendH + padBottom;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = canvasW * scale;
+    canvas.height = canvasH * scale;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.scale(scale, scale);
+
+    // Background biru muda + border
+    drawRoundedRect(ctx, 0.5, 0.5, canvasW - 1, canvasH - 1, 16);
+    ctx.fillStyle = THEME_COLORS.chartCardBg;
+    ctx.fill();
+    ctx.strokeStyle = THEME_COLORS.chartCardBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Judul & Subtitle
+    ctx.fillStyle = "#0F172A";
+    ctx.font =
+      "700 15px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.textBaseline = "top";
+    ctx.fillText(title, padX, padTop);
+
+    if (subtitle) {
+      ctx.fillStyle = "#475569";
+      ctx.font =
+        "400 11px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.fillText(subtitle, padX, padTop + 21);
+    }
+
+    // Badge Total YTD di pojok kanan atas
+    if (badgeValue) {
+      const badgeColorMap: Record<
+        string,
+        { text: string; border: string }
+      > = {
+        blue: { text: "#2563EB", border: "#BFDBFE" },
+        rose: { text: "#E11D48", border: "#FECDD3" },
+        amber: { text: "#B45309", border: "#FDE68A" },
+        emerald: { text: "#047857", border: "#A7F3D0" },
+        slate: { text: "#334155", border: "#CBD5E1" },
+      };
+      const palette = badgeColorMap[badgeTone] ?? badgeColorMap.blue;
+
+      ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const valW = ctx.measureText(badgeValue).width;
+      ctx.font =
+        "600 9px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      const lblW = badgeLabel
+        ? ctx.measureText(badgeLabel.toUpperCase()).width
+        : 0;
+
+      const boxW = Math.max(valW, lblW) + 20;
+      const boxH = badgeLabel ? 36 : 26;
+      const bx = canvasW - padX - boxW;
+      const by = padTop - 2;
+
+      drawRoundedRect(ctx, bx, by, boxW, boxH, 8);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = palette.text;
+      if (badgeLabel) {
+        ctx.font =
+          "600 9px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+        ctx.fillText(badgeLabel.toUpperCase(), bx + boxW - 10, by + 6);
+        ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText(badgeValue, bx + boxW - 10, by + 19);
+      } else {
+        ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText(badgeValue, bx + boxW - 10, by + 7);
+      }
+      ctx.textAlign = "left";
+    }
+
+    // Gambar grafik SVG di tengah
+    const imgX = padX + Math.max(0, (canvasW - padX * 2 - svgW) / 2);
+    const imgY = padTop + headerH;
+    ctx.drawImage(img, imgX, imgY, svgW, svgH);
+
+    // Gambar Legend di bagian bawah
+    if (legendItems.length > 0) {
+      ctx.font =
+        "500 11px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.textBaseline = "middle";
+      const gap = 16;
+      const itemWidths = legendItems.map(
+        (it) => 12 + ctx.measureText(it.label).width
+      );
+      const totalLegendW =
+        itemWidths.reduce((a, b) => a + b, 0) +
+        gap * Math.max(0, legendItems.length - 1);
+
+      let curX = Math.max(padX, (canvasW - totalLegendW) / 2);
+      const legY = imgY + svgH + 16;
+
+      legendItems.forEach((it, idx) => {
+        ctx.beginPath();
+        ctx.arc(curX + 4, legY, 4, 0, Math.PI * 2);
+        ctx.fillStyle = it.color;
+        ctx.fill();
+
+        ctx.fillStyle = "#334155";
+        ctx.fillText(it.label, curX + 12, legY + 0.5);
+        curX += itemWidths[idx] + gap;
+      });
+    }
+
+    // Trigger download PNG
+    const link = document.createElement("a");
+    link.download = `${slugifyFileName(title)}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
 }
 
 /* ============================================================================
@@ -423,7 +701,7 @@ function KpiTable({
 }
 
 /* ============================================================================
- * [6] KARTU PEMBUNGKUS GRAFIK (SWIPEABLE DI MOBILE + BACKGROUND BIRU MUDA)
+ * [6] KARTU PEMBUNGKUS GRAFIK (SWIPEABLE DI MOBILE + TOMBOL UNDUH PNG)
  * ============================================================================ */
 function ChartCard({
   title,
@@ -442,6 +720,9 @@ function ChartCard({
   tall?: boolean;
   children: React.ReactNode;
 }) {
+  const chartContainerRef = useRef<HTMLDivElement>(null);
+  const [isDownloading, setIsDownloading] = useState(false);
+
   // Warna kotak ringkasan angka (Total YTD / Rata-rata) di pojok kanan atas kartu
   const toneClass: Record<string, string> = {
     blue: "bg-white text-[#2563EB] border-blue-200",
@@ -449,6 +730,23 @@ function ChartCard({
     amber: "bg-white text-amber-700 border-amber-200",
     emerald: "bg-white text-emerald-700 border-emerald-200",
     slate: "bg-white text-slate-700 border-slate-200",
+  };
+
+  const handleDownload = async () => {
+    if (!chartContainerRef.current || isDownloading) return;
+    setIsDownloading(true);
+    try {
+      await downloadChartAsPng({
+        container: chartContainerRef.current,
+        title,
+        subtitle,
+        badgeLabel,
+        badgeValue,
+        badgeTone,
+      });
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   return (
@@ -459,7 +757,7 @@ function ChartCard({
         borderColor: THEME_COLORS.chartCardBorder,
       }}
     >
-      {/* Header Kartu: Judul + Badge Total */}
+      {/* Header Kartu: Judul + Badge Total + Tombol Unduh PNG */}
       <div className="mb-2.5 flex items-start justify-between gap-2 sm:mb-3 sm:gap-3">
         <div className="min-w-0">
           <h4 className="text-xs font-bold text-[#0F172A] sm:truncate sm:text-sm">
@@ -471,20 +769,36 @@ function ChartCard({
             </p>
           )}
         </div>
-        {badgeValue && (
-          <div
-            className={`shrink-0 rounded-lg border px-2 py-1 text-right shadow-2xs sm:px-2.5 ${toneClass[badgeTone]}`}
-          >
-            {badgeLabel && (
-              <p className="text-[8px] font-semibold tracking-wider uppercase opacity-80 sm:text-[9px]">
-                {badgeLabel}
+
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {badgeValue && (
+            <div
+              className={`rounded-lg border px-2 py-1 text-right shadow-2xs sm:px-2.5 ${toneClass[badgeTone]}`}
+            >
+              {badgeLabel && (
+                <p className="text-[8px] font-semibold tracking-wider uppercase opacity-80 sm:text-[9px]">
+                  {badgeLabel}
+                </p>
+              )}
+              <p className="font-mono text-[11px] font-bold leading-tight sm:text-xs">
+                {badgeValue}
               </p>
-            )}
-            <p className="font-mono text-[11px] font-bold leading-tight sm:text-xs">
-              {badgeValue}
-            </p>
-          </div>
-        )}
+            </div>
+          )}
+
+          {/* Tombol Unduh Grafik as PNG */}
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={isDownloading}
+            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-blue-200 bg-white px-2 text-[11px] font-semibold text-[#15283F] shadow-2xs transition-colors hover:border-[#2563EB] hover:bg-blue-50 hover:text-[#2563EB] disabled:opacity-50 sm:h-9 sm:px-2.5"
+            title="Unduh grafik sebagai gambar (PNG)"
+            aria-label={`Unduh grafik ${title} sebagai PNG`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">PNG</span>
+          </button>
+        </div>
       </div>
 
       {/* Petunjuk geser khusus layar HP */}
@@ -493,7 +807,10 @@ function ChartCard({
       </p>
 
       {/* Area Grafik: di HP min-w-[540px] agar 12 bulan & kotak angka tidak saling bertumpuk */}
-      <div className="overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+      <div
+        ref={chartContainerRef}
+        className="overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+      >
         <div
           className={`${
             tall ? "h-72 min-w-[680px] sm:h-80" : "h-60 min-w-[540px] sm:h-72"
@@ -532,7 +849,7 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
     try {
       const saved = localStorage.getItem(storageKey);
       if (saved) {
-        setData(JSON.parse(saved) as KpiInputData);
+        setData(normalizeLoadedKpi(JSON.parse(saved)));
       } else {
         setData(year === "2026" ? SAMPLE_KPI_2026 : createEmptyKpiData());
       }
@@ -624,14 +941,14 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
     "Total NG (Kg)": computed.totalBeratNgAllKg[i],
   }));
 
-  // Data gabungan Section 3 Delivery (Pcs + Length mm dalam 1 grafik seperti Excel)
+  // Data gabungan Section 3 Delivery (Length Weld = input manual, Total Length = fx)
   const deliveryCombinedData = MONTHS.map((m, i) => ({
     month: m,
-    "Length Weld": computed.lengthProsesWeldMm[i],
+    "Length Weld": data.lengthProsesWeldMm[i],
     "Length LongPipe": data.lengthLongpipeMm[i],
     "Finish Comp ASSY": data.finishCompAssyPcs[i],
     "Sub ASSY": data.subAssyPcs[i],
-    "Total Length": data.totalLengthMm[i],
+    "Total Length": computed.totalLengthMm[i],
   }));
 
   const costData = MONTHS.map((m, i) => ({
@@ -664,7 +981,7 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
   const totalClaimQty = sumArray(data.customerClaimQty);
   const totalDefectQty = sumArray(data.defectInternalQty);
   const totalNgKg = sumArray(computed.totalBeratNgAllKg);
-  const totalLengthMm = sumArray(data.totalLengthMm);
+  const totalLengthMm = sumArray(computed.totalLengthMm);
   const totalPcsAll = sumArray(computed.produksiPcs);
   const totalCostSaving = sumArray(data.costAmount);
   const avgAchievement = avgNonZero(data.achievementRatioPct);
@@ -715,9 +1032,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
       }),
     []
   );
-  // Khusus Grafik Gabungan Section 3:
-  // - Total Length: tepat di atas batang kiri (Pink + Hijau Muda)
-  // - Finish Comp ASSY (Hijau Tua) & Sub ASSY (Kuning/Oren): bersebelahan & bertingkat agar tidak bertumpuk
   const deliveryTotalPill = useMemo(
     () =>
       createPillLabel({
@@ -801,7 +1115,7 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-[#64748B] sm:text-xs">
-              Kotak angka otomatis tampil di atas pucuk grafik agar langsung siap presentasi.
+              Klik tombol PNG di pojok kanan atas setiap grafik untuk mengunduh gambar presentasi.
             </p>
           </div>
         </div>
@@ -908,7 +1222,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
        * ======================================================================== */}
       {showSection("safety") && (
         <section className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-white p-3 sm:space-y-4 sm:p-5">
-          {/* Header Section 1 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#15283F] text-white">
@@ -940,7 +1253,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             </button>
           </div>
 
-          {/* Tabel Input Section 1 */}
           {isTableVisible("safety") && (
             <KpiTable
               title="Input Safety (Jan – Dec)"
@@ -957,9 +1269,7 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             />
           )}
 
-          {/* 3 Grafik Section 1 */}
           <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-3">
-            {/* Grafik 1.1: Kecelakaan Kerja */}
             <ChartCard
               title="Kecelakaan Kerja"
               subtitle="Kejadian bulanan vs Akumulasi"
@@ -1004,7 +1314,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
               </ResponsiveContainer>
             </ChartCard>
 
-            {/* Grafik 1.2: Commuter Accident */}
             <ChartCard
               title="Commuter Accident"
               subtitle="Kejadian bulanan vs Akumulasi"
@@ -1049,7 +1358,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
               </ResponsiveContainer>
             </ChartCard>
 
-            {/* Grafik 1.3: Near Miss */}
             <ChartCard
               title="Near Miss"
               subtitle="Kejadian bulanan vs Akumulasi"
@@ -1102,7 +1410,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
        * ======================================================================== */}
       {showSection("quality") && (
         <section className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-white p-3 sm:space-y-4 sm:p-5">
-          {/* Header Section 2 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#15283F] text-white">
@@ -1134,7 +1441,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             </button>
           </div>
 
-          {/* Tabel Input Section 2 */}
           {isTableVisible("quality") && (
             <div className="space-y-3">
               <KpiTable
@@ -1167,9 +1473,7 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             </div>
           )}
 
-          {/* 3 Grafik Section 2 */}
           <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-3">
-            {/* Grafik 2.1: Customer Claim */}
             <ChartCard
               title="Customer Claim"
               subtitle="Bar: Kejadian · Kotak: Qty Part"
@@ -1201,7 +1505,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
               </ResponsiveContainer>
             </ChartCard>
 
-            {/* Grafik 2.2: Defect Internal (Temuan QC) */}
             <ChartCard
               title="Defect Internal (Temuan QC)"
               subtitle="Bar: Kejadian · Kotak: Qty Part"
@@ -1233,7 +1536,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
               </ResponsiveContainer>
             </ChartCard>
 
-            {/* Grafik 2.3: NG Part Scrap (Kg) */}
             <ChartCard
               title="NG Part Scrap (Kg)"
               subtitle="Bar: NG Part & Longpipe · Kotak: Total NG (Kg)"
@@ -1268,11 +1570,10 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
       )}
 
       {/* ========================================================================
-       * SECTION 3: DELIVERY (1 GRAFIK GABUNGAN: Length di Kiri, ASSY Hijau & Kuning Bersebelahan)
+       * SECTION 3: DELIVERY (Length Proses Weld = Input Manual, Total Length = fx)
        * ======================================================================== */}
       {showSection("delivery") && (
         <section className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-white p-3 sm:space-y-4 sm:p-5">
-          {/* Header Section 3 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#15283F] text-white">
@@ -1304,7 +1605,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             </button>
           </div>
 
-          {/* Tabel Input Section 3 */}
           {isTableVisible("delivery") && (
             <KpiTable
               title="Input Pencapaian Produksi"
@@ -1312,15 +1612,19 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
               onChange={handleCellChange}
               rows={[
                 { type: "input", label: "Length LongPipe (mm)", field: "lengthLongpipeMm" },
-                { type: "formula", label: "Length Proses Weld (mm)", values: computed.lengthProsesWeldMm, hint: "= Total Length - Length LongPipe" },
+                { type: "input", label: "Length Proses Weld (mm)", field: "lengthProsesWeldMm" },
                 { type: "input", label: "Finish Comp ASSY (pcs)", field: "finishCompAssyPcs" },
                 { type: "input", label: "Sub ASSY (pcs)", field: "subAssyPcs" },
-                { type: "input", label: "Total Length (mm)", field: "totalLengthMm" },
+                {
+                  type: "formula",
+                  label: "Total Length (mm)",
+                  values: computed.totalLengthMm,
+                  hint: "= Length LongPipe + Length Proses Weld",
+                },
               ]}
             />
           )}
 
-          {/* 1 Grafik Gabungan Section 3: Length di kiri, Finish Comp ASSY & Sub ASSY bersebelahan di kanan */}
           <ChartCard
             title={`Production Chart ${plantName} (${year})`}
             subtitle="Sumbu Kiri: Finish Comp ASSY & Sub ASSY (pcs) · Sumbu Kanan: Length Weld, LongPipe & Total Length (mm)"
@@ -1348,7 +1652,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
                     axisLine={false}
                     tickLine={false}
                   />
-                  {/* Sumbu Y Kiri (pcs): ruang atas ekstra agar label hijau & kuning di bawah garis Total Length */}
                   <YAxis
                     yAxisId="pcs"
                     domain={[
@@ -1363,7 +1666,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
                     axisLine={false}
                     tickLine={false}
                   />
-                  {/* Sumbu Y Kanan (mm) */}
                   <YAxis
                     yAxisId="mm"
                     orientation="right"
@@ -1382,7 +1684,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
                   <Tooltip content={<DeliveryTooltip />} />
                   <Legend wrapperStyle={legendStyle} iconType="circle" />
 
-                  {/* 1. Batang Kiri (Stacked): Length Weld + Length LongPipe (mm) */}
                   <Bar
                     yAxisId="mm"
                     stackId="a"
@@ -1406,7 +1707,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
                     )}
                   </Bar>
 
-                  {/* 2. Batang Tengah: Finish Comp ASSY (pcs) */}
                   <Bar
                     yAxisId="pcs"
                     stackId="b"
@@ -1423,7 +1723,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
                     )}
                   </Bar>
 
-                  {/* 3. Batang Kanan (bersebelahan dengan hijau tua): Sub ASSY (pcs) */}
                   <Bar
                     yAxisId="pcs"
                     stackId="c"
@@ -1440,7 +1739,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
                     )}
                   </Bar>
 
-                  {/* 4. Garis Tren Total Length (garis & titik digeser -16px agar pas di atas batang hijau muda) */}
                   <Line
                     yAxisId="mm"
                     type="monotone"
@@ -1497,7 +1795,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
        * ======================================================================== */}
       {showSection("cost") && (
         <section className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-white p-3 sm:space-y-4 sm:p-5">
-          {/* Header Section 4 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#15283F] text-white">
@@ -1529,7 +1826,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             </button>
           </div>
 
-          {/* Tabel Input Section 4 */}
           {isTableVisible("cost") && (
             <KpiTable
               title="Input Cost Reduction & Kaizen"
@@ -1543,7 +1839,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             />
           )}
 
-          {/* Grafik 4.1: Cost Reduction */}
           <ChartCard
             title={`Cost Reduction ${year}`}
             subtitle="Bar: Qty Kaizen · Kotak: Penghematan Bulanan (Rp)"
@@ -1582,7 +1877,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
        * ======================================================================== */}
       {showSection("manpower") && (
         <section className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-white p-3 sm:space-y-4 sm:p-5">
-          {/* Header Section 5 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#15283F] text-white">
@@ -1614,7 +1908,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             </button>
           </div>
 
-          {/* Tabel Input Section 5 */}
           {isTableVisible("manpower") && (
             <KpiTable
               title="Input Ratio Kehadiran MP (%)"
@@ -1627,7 +1920,6 @@ export function KpiWorkspace({ plantSlug, plantName }: KpiWorkspaceProps) {
             />
           )}
 
-          {/* Grafik 5.1: Ratio Kehadiran MP */}
           <ChartCard
             title="Ratio Kehadiran MP (%)"
             subtitle="Perbandingan Target Attendance vs Achievement aktual"

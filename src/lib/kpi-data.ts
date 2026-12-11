@@ -46,9 +46,9 @@ export interface KpiInputData {
 
   // 3. Delivery (Input manual)
   lengthLongpipeMm: MonthlyValues;
+  lengthProsesWeldMm: MonthlyValues;
   finishCompAssyPcs: MonthlyValues;
   subAssyPcs: MonthlyValues;
-  totalLengthMm: MonthlyValues;
 
   // 4. Cost (Input manual)
   qtyKaizen: MonthlyValues;
@@ -73,7 +73,7 @@ export interface KpiComputedData {
   totalBeratNgAllKg: number[];
 
   // Rumus Delivery
-  lengthProsesWeldMm: number[];
+  totalLengthMm: number[];
 
   // Rumus Cost
   costAccumulation: number[];
@@ -97,9 +97,9 @@ export function createEmptyKpiData(): KpiInputData {
     ngLongpipeMm: createZeroMonths(),
     totalNgLongpipeKg: createZeroMonths(),
     lengthLongpipeMm: createZeroMonths(),
+    lengthProsesWeldMm: createZeroMonths(),
     finishCompAssyPcs: createZeroMonths(),
     subAssyPcs: createZeroMonths(),
-    totalLengthMm: createZeroMonths(),
     qtyKaizen: createZeroMonths(),
     costAmount: createZeroMonths(),
     attendanceRatioPct: createZeroMonths(),
@@ -124,9 +124,9 @@ export const SAMPLE_KPI_2026: KpiInputData = {
   totalNgLongpipeKg: [101, 99, 255, 246, 92, 365, 441, 233, 321, 0, 0, 0],
 
   lengthLongpipeMm: [26850643, 29550455, 19075872, 37729036, 35385010, 36646916, 48083519, 36277701, 33383712, 0, 0, 0],
+  lengthProsesWeldMm: [49478591, 53539582, 41660177, 51116939, 36476285, 41152954, 42325122, 38961149, 56229250, 0, 0, 0],
   finishCompAssyPcs: [735259, 834540, 572796, 879804, 788914, 828155, 979219, 772624, 969853, 0, 0, 0],
   subAssyPcs: [773182, 863098, 592529, 923441, 801005, 847379, 1025535, 823094, 1010193, 0, 0, 0],
-  totalLengthMm: [76329234, 83090037, 60736049, 88845975, 71861295, 77799870, 90408641, 75238850, 89612962, 0, 0, 0],
 
   qtyKaizen: [0, 1, 0, 2, 2, 2, 0, 1, 0, 0, 0, 0],
   costAmount: [0, 912000, 0, 6626367, 3533544, 7080121, 0, 842283, 0, 0, 0, 0],
@@ -155,8 +155,8 @@ export function computeKpi(data: KpiInputData): KpiComputedData {
   const totalBeratNgAllKg = MONTHS.map((_, i) =>
     Number((data.totalNgPartKg[i] + data.totalNgLongpipeKg[i]).toFixed(2))
   );
-  const lengthProsesWeldMm = MONTHS.map(
-    (_, i) => data.totalLengthMm[i] - data.lengthLongpipeMm[i]
+  const totalLengthMm = MONTHS.map(
+    (_, i) => data.lengthLongpipeMm[i] + data.lengthProsesWeldMm[i]
   );
 
   return {
@@ -168,7 +168,7 @@ export function computeKpi(data: KpiInputData): KpiComputedData {
     produksiLongpipeMm,
     okLongpipeMm,
     totalBeratNgAllKg,
-    lengthProsesWeldMm,
+    totalLengthMm,
     costAccumulation: cumulative(data.costAmount),
   };
 }
